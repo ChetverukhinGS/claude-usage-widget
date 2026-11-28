@@ -120,7 +120,6 @@ namespace ClaudeUsageWidget
         readonly Settings settings = Settings.Load();
         readonly Window win = new Window();
         readonly StackPanel rows = new StackPanel();
-        readonly TextBlock note = new TextBlock();
         readonly List<LimitRow> rowCache = new List<LimitRow>();
         readonly BrushConverter brushes = new BrushConverter();
 
@@ -172,21 +171,14 @@ namespace ClaudeUsageWidget
             win.FontFamily = new FontFamily("Segoe UI");
             win.FontSize = 12;
 
-            note.Foreground = B("#9C9A92");
-            note.FontSize = 10;
-            note.Margin = new Thickness(0, 4, 0, 0);
-
-            var panel = new StackPanel();
-            panel.Children.Add(rows);
-            panel.Children.Add(note);
             win.Content = new Border
             {
                 CornerRadius = new CornerRadius(8),
                 Background = B("#E6262624"),
                 BorderBrush = B("#40FFFFFF"),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 7, 10, 7),
-                Child = panel
+                Padding = new Thickness(10, 5, 10, 5),
+                Child = rows
             };
 
             var wa = SystemParameters.WorkArea;
@@ -207,7 +199,7 @@ namespace ClaudeUsageWidget
             always.IsChecked = settings.AlwaysShow;
             always.Click += delegate { settings.AlwaysShow = always.IsChecked; settings.Save(); UpdateVisibility(); };
             menu.Items.Add(always);
-            menu.Items.Add(Item("Войти в другой аккаунт", delegate { ShowLogin(true); }));
+            menu.Items.Add(Item("Сменить аккаунт (стереть прошлый вход)", delegate { SwitchAccount(); }));
             menu.Items.Add(new Separator());
             menu.Items.Add(Item("Закрыть виджет", delegate { Quit(); }));
             win.ContextMenu = menu;
@@ -225,7 +217,7 @@ namespace ClaudeUsageWidget
             while (rowCache.Count <= i)
             {
                 var r = new LimitRow();
-                var g = new Grid { Margin = new Thickness(0, rowCache.Count == 0 ? 0 : 4, 0, 0) };
+                var g = new Grid { Margin = new Thickness(0, rowCache.Count == 0 ? 0 : 2, 0, 0) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(BarWidth) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
@@ -245,14 +237,6 @@ namespace ClaudeUsageWidget
             return rowCache[i];
         }
 
-        static string LabelFor(string kind, string group)
-        {
-            if (kind == "session" || group == "session" || kind == "five_hour") return "Сессия";
-            if (kind == "weekly_all" || kind == "seven_day") return "Неделя";
-            if (kind != null && kind.StartsWith("weekly_")) return "Неделя " + kind.Substring(7);
-            return kind ?? "?";
-        }
-
         static string FillFor(string severity, double pct)
         {
             var s = (severity ?? "").ToLowerInvariant();
@@ -269,45 +253,50 @@ namespace ClaudeUsageWidget
             var mins = (int)Math.Round((t - DateTimeOffset.Now).TotalMinutes);
             if (mins <= 0) return "сброшен";
             int d = mins / 1440, h = (mins % 1440) / 60, m = mins % 60;
-            if (d > 0) return string.Format("сброс через {0}д {1}ч", d, h);
-            if (h > 0) return string.Format("сброс через {0}ч {1}м", h, m);
-            return string.Format("сброс через {0}м", m);
+            if (d > 0) return string.Format("сброс — {0}д {1}ч", d, h);
+            if (h > 0) return string.Format("сброс — {0}ч {1}м", h, m);
+            return string.Format("сброс — {0}м", m);
+        }
+
+        // Only the two limits the widget shows: the session and the overall weekly one.
+        // The account may report more (per-model weekly limits); those are left out.
+        static Dictionary<string, object> FindLimit(ArrayList items, bool session)
+        {
+            if (items == null) return null;
+            foreach (var o in items)
+            {
+                var l = o as Dictionary<string, object>;
+                if (l == null) continue;
+                var kind = Get(l, "kind") as string;
+                if (session ? (kind == "session" || kind == "five_hour") : (kind == "weekly_all" || kind == "seven_day")) return l;
+            }
+            return null;
         }
 
         void Render()
         {
-            var items = lastLimits ?? new ArrayList();
-            for (int i = 0; i < Math.Max(items.Count, 2); i++)
+            for (int i = 0; i < 2; i++)
             {
                 var r = Row(i);
-                var l = i < items.Count ? items[i] as Dictionary<string, object> : null;
-                ((FrameworkElement)r.Label.Parent).Visibility = (l == null && i >= 2) ? Visibility.Collapsed : Visibility.Visible;
+                var l = FindLimit(lastLimits, i == 0);
+                r.Label.Text = i == 0 ? "Сессия" : "Неделя";
                 if (l == null)
                 {
-                    r.Label.Text = i == 0 ? "Сессия" : "Неделя";
                     r.Fill.Width = 0; r.Percent.Text = "—"; r.Reset.Text = "";
                     continue;
                 }
                 double pct = 0;
                 try { pct = Convert.ToDouble(Get(l, "percent")); } catch { }
                 var fill = FillFor(Get(l, "severity") as string, pct);
-                r.Label.Text = LabelFor(Get(l, "kind") as string, Get(l, "group") as string);
                 r.Fill.Width = Math.Max(4, BarWidth * Math.Min(100, Math.Max(0, pct)) / 100);
                 r.Fill.Background = B(fill);
                 r.Track.Background = B("#33" + fill.Substring(1));
                 r.Percent.Text = Math.Round(pct) + "%";
                 r.Reset.Text = ResetText(Get(l, "resets_at"));
             }
-            for (int i = Math.Max(items.Count, 2); i < rowCache.Count; i++)
-                ((FrameworkElement)rowCache[i].Label.Parent).Visibility = Visibility.Collapsed;
 
-            if (lastOk == DateTime.MinValue) note.Text = status;
-            else
-            {
-                var age = (int)(DateTime.Now - lastOk).TotalMinutes;
-                var when = age < 1 ? "обновлено только что" : age < 60 ? "обновлено " + age + " мин назад" : "обновлено " + (age / 60) + " ч назад";
-                note.Text = status == null ? when : when + " · " + status;
-            }
+            // No caption: a problem (sign-in needed, no connection) shows only as a tooltip
+            win.ToolTip = status;
         }
 
         static object Get(Dictionary<string, object> d, string key)
@@ -466,6 +455,37 @@ namespace ClaudeUsageWidget
             ResizeWebView();
             controller.IsVisible = true;
             web.Navigate(switchAccount ? "https://claude.ai/logout" : "https://claude.ai/login");
+        }
+
+        // Switching accounts wipes the stored session of the previous one (cookies and
+        // site data in the app's own WebView2 profile), so only the account signed in
+        // now is kept and shown.
+        async void SwitchAccount()
+        {
+            if (web == null) return;
+            ready = false;
+            lastLimits = null;
+            status = "нужно войти в claude.ai";
+            Render();
+
+            loggingIn = true;
+            UpdateVisibility();
+            loginWin.Show();
+            loginWin.Activate();
+            ResizeWebView();
+            controller.IsVisible = true;
+
+            try
+            {
+                web.Navigate("about:blank");
+                await web.Profile.ClearBrowsingDataAsync();
+            }
+            catch
+            {
+                try { web.CookieManager.DeleteAllCookies(); }
+                catch { }
+            }
+            web.Navigate("https://claude.ai/login");
         }
 
         void HideLogin()
