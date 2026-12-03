@@ -162,7 +162,7 @@ namespace ClaudeUsageWidget
             top.Start();
 
             var ui = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            ui.Tick += delegate { UpdateVisibility(); ClampToWorkArea(); Render(); };
+            ui.Tick += delegate { UpdateVisibility(); ClampToScreen(); Render(); };
             ui.Start();
 
             var fetch = new DispatcherTimer { Interval = FetchEvery };
@@ -210,12 +210,12 @@ namespace ClaudeUsageWidget
                 dragging = true;
                 try { win.DragMove(); } catch { }
                 dragging = false;
-                ClampToWorkArea();
+                ClampToScreen();
                 settings.Left = win.Left; settings.Top = win.Top; settings.Save();
             };
 
             // The saved position is only known to be good once the window has a size.
-            win.ContentRendered += delegate { ClampToWorkArea(); };
+            win.ContentRendered += delegate { ClampToScreen(); };
 
             var menu = new ContextMenu();
             menu.Items.Add(Item("Обновить сейчас", delegate { Fetch(); }));
@@ -348,10 +348,11 @@ namespace ClaudeUsageWidget
             else if (!show && win.IsVisible) win.Hide();
         }
 
-        // Keeps the window inside the work area of the monitor it sits on. Without this a
-        // saved position can leave it under the taskbar or off the desktop — after a drag
-        // to the very edge, or when a monitor is unplugged — and the widget just vanishes.
-        void ClampToWorkArea()
+        // Keeps the whole window on the monitor it sits on. The taskbar is fair game: the
+        // widget is meant to be put right on it, so this clamps to the monitor's full
+        // bounds, not its work area. It only stops the window from being dragged off the
+        // desktop or stranded where a monitor used to be.
+        void ClampToScreen()
         {
             if (dragging || double.IsNaN(win.Left) || double.IsNaN(win.Top)) return;
             double w = win.ActualWidth, h = win.ActualHeight;
@@ -373,9 +374,9 @@ namespace ClaudeUsageWidget
             info.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
             if (!Native.GetMonitorInfo(monitor, ref info)) return;
 
-            double left = info.rcWork.Left / sx, top = info.rcWork.Top / sy;
-            double right = info.rcWork.Right / sx, bottom = info.rcWork.Bottom / sy;
-            // Math.Max keeps the top-left corner on screen if the window is larger than the work area.
+            double left = info.rcMonitor.Left / sx, top = info.rcMonitor.Top / sy;
+            double right = info.rcMonitor.Right / sx, bottom = info.rcMonitor.Bottom / sy;
+            // Math.Max keeps the top-left corner on screen if the window is larger than the monitor.
             double x = Math.Min(Math.Max(win.Left, left), Math.Max(left, right - w));
             double y = Math.Min(Math.Max(win.Top, top), Math.Max(top, bottom - h));
             if (x == win.Left && y == win.Top) return;
