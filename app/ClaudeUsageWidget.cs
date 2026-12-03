@@ -45,8 +45,28 @@ namespace ClaudeUsageWidget
 
     internal static class Native
     {
+        public const uint MonitorDefaultToNearest = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+        }
+
         [DllImport("user32.dll")]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr MonitorFromRect(ref RECT rect, uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     }
 
     internal class LimitRow
@@ -126,7 +146,7 @@ namespace ClaudeUsageWidget
         Window loginWin;
         CoreWebView2Controller controller;
         CoreWebView2 web;
-        bool loggingIn, ready;
+        bool loggingIn, ready, dragging;
         ArrayList lastLimits;
         DateTime lastOk = DateTime.MinValue;
         string status = "Подключение…";
@@ -142,7 +162,7 @@ namespace ClaudeUsageWidget
             top.Start();
 
             var ui = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            ui.Tick += delegate { UpdateVisibility(); Render(); };
+            ui.Tick += delegate { UpdateVisibility(); ClampToWorkArea(); Render(); };
             ui.Start();
 
             var fetch = new DispatcherTimer { Interval = FetchEvery };
@@ -187,9 +207,15 @@ namespace ClaudeUsageWidget
 
             win.MouseLeftButtonDown += delegate
             {
+                dragging = true;
                 try { win.DragMove(); } catch { }
+                dragging = false;
+                ClampToWorkArea();
                 settings.Left = win.Left; settings.Top = win.Top; settings.Save();
             };
+
+            // The saved position is only known to be good once the window has a size.
+            win.ContentRendered += delegate { ClampToWorkArea(); };
 
             var menu = new ContextMenu();
             menu.Items.Add(Item("Обновить сейчас", delegate { Fetch(); }));
@@ -320,6 +346,41 @@ namespace ClaudeUsageWidget
             var show = settings.AlwaysShow || loggingIn || ClaudeOpen();
             if (show && !win.IsVisible) win.Show();
             else if (!show && win.IsVisible) win.Hide();
+        }
+
+        // Keeps the window inside the work area of the monitor it sits on. Without this a
+        // saved position can leave it under the taskbar or off the desktop — after a drag
+        // to the very edge, or when a monitor is unplugged — and the widget just vanishes.
+        void ClampToWorkArea()
+        {
+            if (dragging || double.IsNaN(win.Left) || double.IsNaN(win.Top)) return;
+            double w = win.ActualWidth, h = win.ActualHeight;
+            if (w <= 0 || h <= 0) return;
+
+            double sx = 1, sy = 1;
+            var src = PresentationSource.FromVisual(win);
+            if (src != null && src.CompositionTarget != null) { sx = src.CompositionTarget.TransformToDevice.M11; sy = src.CompositionTarget.TransformToDevice.M22; }
+
+            var r = new Native.RECT();
+            r.Left = (int)Math.Round(win.Left * sx);
+            r.Top = (int)Math.Round(win.Top * sy);
+            r.Right = r.Left + (int)Math.Round(w * sx);
+            r.Bottom = r.Top + (int)Math.Round(h * sy);
+
+            var monitor = Native.MonitorFromRect(ref r, Native.MonitorDefaultToNearest);
+            if (monitor == IntPtr.Zero) return;
+            var info = new Native.MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO));
+            if (!Native.GetMonitorInfo(monitor, ref info)) return;
+
+            double left = info.rcWork.Left / sx, top = info.rcWork.Top / sy;
+            double right = info.rcWork.Right / sx, bottom = info.rcWork.Bottom / sy;
+            // Math.Max keeps the top-left corner on screen if the window is larger than the work area.
+            double x = Math.Min(Math.Max(win.Left, left), Math.Max(left, right - w));
+            double y = Math.Min(Math.Max(win.Top, top), Math.Max(top, bottom - h));
+            if (x == win.Left && y == win.Top) return;
+            win.Left = x; win.Top = y;
+            settings.Left = x; settings.Top = y; settings.Save();
         }
 
         void KeepOnTop()
